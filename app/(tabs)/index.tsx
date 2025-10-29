@@ -1,98 +1,211 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+import { ScrollView, View } from "react-native";
+import { styles } from "@/assets/styles/home.styles";
+import { Button, Surface, Text } from "react-native-paper";
+import { useAuth } from "@/lib/authContext";
+import { client, COMPLETIONS_COLLECTION_ID, DATABASE_ID, HABITS_COLLECTION_ID, RealtimeResponse, tablesDB } from "@/lib/appwrite";
+import { ID, Query } from "react-native-appwrite";
+import { useEffect, useRef, useState } from "react";
+import { HabitCompleton, Habits } from "@/types/database.type";
+import Ionicons from "@expo/vector-icons/Ionicons";
+import { Swipeable } from "react-native-gesture-handler";
+import { SafeAreaView } from "react-native-safe-area-context";
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+export default function Index() {
+  const {signOut, user} = useAuth()
+  const [habits, setHabits]= useState<Habits[]>([])
+  const [completedHabits, setCompletedHabits]= useState<HabitCompleton[]>([])
+  const swipableRefs = useRef<{[key: string] : Swipeable | null}>({})
 
-export default function HomeScreen() {
+
+  useEffect(() => {
+      if (user) {
+        const habitsChannel = `databases.${DATABASE_ID}.collections.${HABITS_COLLECTION_ID}.documents`
+        const habitSubscription = client.subscribe(habitsChannel, (response: RealtimeResponse) => {
+        const events = response.events;
+
+        if (
+          events.some((e) => e.includes(".create")) ||
+          events.some((e) => e.includes(".update")) ||
+          events.some((e) => e.includes(".delete"))
+        ) {
+          console.log("🔄 Habit data changed, fetching habits...");
+          fetchHabits();
+          fetchTodayCompletion()
+        }
+        });
+
+        const completionsChannel = `databases.${DATABASE_ID}.collections.${COMPLETIONS_COLLECTION_ID}.documents`
+          const completionsSubscription = client.subscribe(completionsChannel, (response: RealtimeResponse) => {
+          const events = response.events;
+
+          if (events.some((e) => e.includes(".create"))) {
+            console.log("🔄 Habit data changed, fetching habits...");
+            fetchTodayCompletion()
+          }
+        });
+
+        fetchHabits()
+        fetchTodayCompletion()
+
+        return () => {
+            habitSubscription()
+            completionsSubscription()
+        }
+
+      }
+  }, [user])
+
+
+  const isHabitCompleted = (habitId: string) => completedHabits.some((c) => c.habit_id === habitId);
+
+  const renderRightActions = (habit_id: string) => (
+    <View style={styles.swipeActionRight}>{isHabitCompleted(habit_id)? <Text style={{color: "#fff"}}>Completed!</Text>:<Ionicons 
+      name="checkmark-circle-outline" 
+      size={32} 
+      color={"#fff"}
+      />}
+
+    </View>
+  )
+  const renderLeftActions = () => (
+    <View style={styles.swipeActionLeft}>
+      <Ionicons 
+      name="trash-outline" 
+      size={32} 
+      color={"#fff"}
+      />
+    </View>
+  )
+
+  const fetchHabits = async () => {
+  try {
+    const response = await tablesDB.listRows<Habits>({
+      databaseId: DATABASE_ID,
+      tableId: HABITS_COLLECTION_ID,
+      queries: [Query.equal("user_id", user?.$id ?? "")],
+    });
+    setHabits(response.rows);
+    console.log(response.rows);
+  } catch (error) {
+    console.error("❌ Failed to fetch habits:", error);
+    console.error(error); 
+  }
+  };
+
+  const fetchTodayCompletion = async () => {
+  try {
+    const today = new Date()
+    today.setHours(0,0,0,0)
+    const response = await tablesDB.listRows<HabitCompleton>({
+      databaseId: DATABASE_ID,
+      tableId: COMPLETIONS_COLLECTION_ID,
+      queries: [Query.equal("user_id", user?.$id ?? ""), Query.greaterThanEqual("completed_at", today.toISOString())],
+    });
+    const completions = response.rows
+    setCompletedHabits(completions)
+    console.log(response.rows);
+  } catch (error) {
+    console.error("❌ Failed to fetch habits:", error);
+    console.error(error); 
+  }
+  };
+
+  const handleDeleteHabit = async (id: string) => {
+    try {
+      await tablesDB.deleteRow({
+        databaseId: DATABASE_ID,
+        tableId: HABITS_COLLECTION_ID,
+        rowId: id,
+      })
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  const handleCompletedHabit = async (id: string) => {
+    if (!user || completedHabits.some(c => c.habit_id === id)) return;
+    try {
+      const currentDate = new Date().toISOString()
+      await tablesDB.createRow({
+        databaseId: DATABASE_ID,
+        tableId: COMPLETIONS_COLLECTION_ID,
+        rowId: ID.unique(),
+        data: {
+          habit_id: id,
+          user_id: user.$id,
+          completed_at: currentDate
+        }
+      })
+
+      const habit = habits?.find((h) => h.$id === id);
+      if (!habit) return;
+
+      await tablesDB.updateRow({
+        databaseId: DATABASE_ID,
+        tableId: HABITS_COLLECTION_ID,
+        rowId: id,
+        data: {
+          streak_count: habit.streak_count + 1,
+          last_completed: currentDate
+        }
+      })
+    } catch (error) {
+      console.error("UPDATE ERROR", error);
+    }
+  }
+
+
   return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
+    <SafeAreaView style={styles.container}>
+      <View style={styles.header}>
+        <Text variant="headlineSmall" style={styles.title}> Today's Habits</Text>
+        <Button mode="text" onPress={signOut} icon={"logout"}>sign out</Button>
+      </View>
+      <ScrollView showsVerticalScrollIndicator={false}>
+      {habits?.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyStateText}>No habits yet. Add your first habit</Text>
+        </View>
+      ): (
+        habits?.map((habit, key) => (
+          <Swipeable ref={(ref) => {
+            swipableRefs.current[habit.$id] = ref
+          }}
+          key={key}
+          overshootLeft={false}
+          overshootRight={false}
+          renderLeftActions={renderLeftActions}
+          renderRightActions={() => renderRightActions(habit.$id)}
+          onSwipeableOpen={(direction) => {
+            if (direction === "left"){
+              handleDeleteHabit(habit.$id)
+            } else if (direction === "right") {
+              handleCompletedHabit(habit.$id)
+            }
+            swipableRefs.current[habit.$id] ?.close()
+          }}
+          >
 
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
+            <Surface style={[styles.card, isHabitCompleted(habit.$id) && styles.cardCompleted]} elevation={0}>
+              <View style={styles.cardContent}>
+                <Text style={styles.cardTitle}>{habit.title}</Text>
+                <Text style={styles.cardDescription}>{habit.description}</Text>
+                <View style={styles.cardFooter}>
+                  <View style={styles.streakBadge}>
+                    <Ionicons name="flame" size={22} color={"#ff9800"}/>
+                    <Text style={styles.streakText}>{habit.streak_count} day streak</Text>
+                  </View>
+                <View style={styles.frequencyBadge}>
+                  <Text style={styles.frequencyText}>{habit.frequency.charAt(0).toUpperCase() + habit.frequency.slice(1)}</Text>
+                </View>
+              </View>
+            </View>
+          </Surface>
+        </Swipeable>
+        ))
+      )}
+      </ScrollView>
+    </SafeAreaView>
   );
-}
 
-const styles = StyleSheet.create({
-  titleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
-  },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
-  },
-});
+}
